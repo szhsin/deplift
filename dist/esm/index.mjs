@@ -34,19 +34,36 @@ const loadConfig = async () => {
   }
   return {};
 };
-const fetchLatestVersion = async dep => {
+
+// Find the latest version published on or before the cutoff
+const fetchLatestVersion = async (dep, cutoff) => {
   const {
     pkg
   } = dep;
   try {
-    const res = await fetch(`https://registry.npmjs.org/${pkg}/latest`);
+    const res = await fetch(`https://registry.npmjs.org/${pkg}`);
     if (!res.ok) {
       throw new Error(`status: ${res.status}`);
     }
-    const json = await res.json();
+    const metadata = await res.json();
+    const {
+      time,
+      versions
+    } = metadata;
+    const {
+      latest
+    } = metadata['dist-tags'];
+    const current = stripPrefix(dep.current);
+    const isOldEnough = version => new Date(time[version]) <= cutoff;
+    if (latest === current || isOldEnough(latest)) return {
+      ...dep,
+      latest
+    };
+    const [newestOldEnough] = Object.keys(versions).filter(version => isStableRelease(version) && isOldEnough(version) && !versions[version].deprecated && isSemVerGreater(latest, version) && !isSemVerGreater(current, version)).sort((v1, v2) => isSemVerGreater(v1, v2) ? -1 : 1);
     return {
       ...dep,
-      latest: json.version
+      latest: newestOldEnough,
+      tooNew: latest
     };
   } catch (err) {
     console.warn(`  ⚠️ Failed to fetch version for ${pkg}: ${err.message}`);
@@ -84,6 +101,14 @@ const parseArgs = async () => {
       }
       return result;
     }
+  }).option('min-age', {
+    type: 'number',
+    describe: 'Skip versions published less than this many days ago',
+    default: 3,
+    coerce: days => {
+      if (!(days >= 0)) throw new Error('Invalid --min-age value, expected a number of days');
+      return days;
+    }
   }).option('dry-run', {
     type: 'boolean',
     alias: 'd',
@@ -102,8 +127,10 @@ async function main() {
     dryRun,
     install: runInstall,
     major: majorCaps,
+    minAge,
     pkgPath
   } = await parseArgs();
+  const cutoff = new Date(Date.now() - minAge * 24 * 60 * 60 * 1000);
   if (dryRun) console.log('💡 Dry run enabled — no files will be changed or installed.');
   const config = await loadConfig();
   const ignorePatterns = Array.isArray(config.ignore) ? Array.from(new Set([...defaultIgnore, ...config.ignore])) : defaultIgnore;
@@ -136,15 +163,20 @@ async function main() {
       }));
       return [...accu, ...entries];
     }, []);
-    const latestDeps = await Promise.all(dependencies.map(fetchLatestVersion));
+    const latestDeps = await Promise.all(dependencies.map(dep => fetchLatestVersion(dep, cutoff)));
     let updated = false;
     for (const {
       section,
       pkg,
       current: rawCurrent,
-      latest
+      latest,
+      tooNew
     } of latestDeps) {
-      // Failed to fetch the pkg
+      if (tooNew) {
+        console.log(`  ⏳ [skipped] ${pkg}: ${tooNew} was published less than ${minAge} days ago`);
+      }
+
+      // Failed to fetch the pkg, or no version is old enough
       if (!latest) continue;
       const current = stripPrefix(rawCurrent);
       if (current === latest) {
@@ -183,11 +215,13 @@ async function main() {
     try {
       const targetDir = path.dirname(packageJsonPath);
       console.log('  📥 Installing...');
-      execSync('npm install', {
+      // Apply the same cutoff to indirect dependencies
+      const before = minAge ? ` --before=${cutoff.toISOString()}` : '';
+      execSync(`npm install${before}`, {
         stdio: 'inherit',
         cwd: targetDir
       });
-      execSync('npm audit fix', {
+      execSync(`npm audit fix${before}`, {
         stdio: 'inherit',
         cwd: targetDir
       });

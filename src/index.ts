@@ -23,6 +23,13 @@ interface dependency {
   pkg: string;
   current: string;
   latest?: string;
+  tooNew?: string;
+}
+
+interface PackageMetadata {
+  'dist-tags': { latest: string };
+  time: Record<string, string>;
+  versions: Record<string, { deprecated?: string }>;
 }
 
 const defaultIgnore = [
@@ -67,16 +74,38 @@ const loadConfig = async () => {
   return {};
 };
 
-const fetchLatestVersion = async (dep: dependency): Promise<dependency> => {
+// Find the latest version published on or before the cutoff
+const fetchLatestVersion = async (
+  dep: dependency,
+  cutoff: Date,
+): Promise<dependency> => {
   const { pkg } = dep;
   try {
-    const res = await fetch(`https://registry.npmjs.org/${pkg}/latest`);
+    const res = await fetch(`https://registry.npmjs.org/${pkg}`);
     if (!res.ok) {
       throw new Error(`status: ${res.status}`);
     }
 
-    const json: { version: string } = await res.json();
-    return { ...dep, latest: json.version };
+    const metadata = (await res.json()) as PackageMetadata;
+    const { time, versions } = metadata;
+    const { latest } = metadata['dist-tags'];
+    const current = stripPrefix(dep.current);
+    const isOldEnough = (version: string) => new Date(time[version]) <= cutoff;
+
+    if (latest === current || isOldEnough(latest)) return { ...dep, latest };
+
+    const [newestOldEnough] = Object.keys(versions)
+      .filter(
+        (version) =>
+          isStableRelease(version) &&
+          isOldEnough(version) &&
+          !versions[version].deprecated &&
+          isSemVerGreater(latest, version) &&
+          !isSemVerGreater(current, version),
+      )
+      .sort((v1, v2) => (isSemVerGreater(v1, v2) ? -1 : 1));
+
+    return { ...dep, latest: newestOldEnough, tooNew: latest };
   } catch (err: any) {
     console.warn(`  ⚠️ Failed to fetch version for ${pkg}: ${err.message}`);
   }
@@ -127,6 +156,16 @@ const parseArgs = async () => {
         return result;
       },
     })
+    .option('min-age', {
+      type: 'number',
+      describe: 'Skip versions published less than this many days ago',
+      default: 3,
+      coerce: (days: number) => {
+        if (!(days >= 0))
+          throw new Error('Invalid --min-age value, expected a number of days');
+        return days;
+      },
+    })
     .option('dry-run', {
       type: 'boolean',
       alias: 'd',
@@ -155,8 +194,11 @@ async function main() {
     dryRun,
     install: runInstall,
     major: majorCaps,
+    minAge,
     pkgPath,
   } = await parseArgs();
+
+  const cutoff = new Date(Date.now() - minAge * 24 * 60 * 60 * 1000);
 
   if (dryRun)
     console.log('💡 Dry run enabled — no files will be changed or installed.');
@@ -205,11 +247,25 @@ async function main() {
       return [...accu, ...entries];
     }, []);
 
-    const latestDeps = await Promise.all(dependencies.map(fetchLatestVersion));
+    const latestDeps = await Promise.all(
+      dependencies.map((dep) => fetchLatestVersion(dep, cutoff)),
+    );
 
     let updated = false;
-    for (const { section, pkg, current: rawCurrent, latest } of latestDeps) {
-      // Failed to fetch the pkg
+    for (const {
+      section,
+      pkg,
+      current: rawCurrent,
+      latest,
+      tooNew,
+    } of latestDeps) {
+      if (tooNew) {
+        console.log(
+          `  ⏳ [skipped] ${pkg}: ${tooNew} was published less than ${minAge} days ago`,
+        );
+      }
+
+      // Failed to fetch the pkg, or no version is old enough
       if (!latest) continue;
 
       const current = stripPrefix(rawCurrent);
@@ -271,8 +327,10 @@ async function main() {
     try {
       const targetDir = path.dirname(packageJsonPath);
       console.log('  📥 Installing...');
-      execSync('npm install', { stdio: 'inherit', cwd: targetDir });
-      execSync('npm audit fix', { stdio: 'inherit', cwd: targetDir });
+      // Apply the same cutoff to indirect dependencies
+      const before = minAge ? ` --before=${cutoff.toISOString()}` : '';
+      execSync(`npm install${before}`, { stdio: 'inherit', cwd: targetDir });
+      execSync(`npm audit fix${before}`, { stdio: 'inherit', cwd: targetDir });
     } catch (err: any) {
       console.error(`  ❌ Failed to install in ${packageJson}: ${err.message}`);
     }

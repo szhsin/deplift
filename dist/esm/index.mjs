@@ -19,10 +19,7 @@ const defaultIgnore = [
 ];
 const depSections = ["dependencies", "devDependencies"];
 const msPerDay = 864e5;
-const getCurrentVersion = (spec) => {
-	const range = semver.validRange(spec);
-	return range && range !== "*" ? semver.minVersion(range)?.version : void 0;
-};
+const getCurrentVersion = (spec) => /^[\^~]?v?\d[^\s|]*$/.test(spec) && semver.validRange(spec) ? semver.minVersion(spec)?.version : void 0;
 const loadConfig = async () => {
 	const configPath = path.resolve("deplift.config.json");
 	try {

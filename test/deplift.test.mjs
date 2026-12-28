@@ -127,7 +127,13 @@ test('falls back to an older prerelease only from a prerelease', (t) => {
   assert.equal(update(t, '^1.0.0', pkg), '^1.0.0');
 });
 
-test('leaves everything that is not a version or range alone', (t) => {
+test('updates simple versions', (t) => {
+  const pkg = { latest: '2.0.0', versions: { '1.0.0': 90, '2.0.0': 30 } };
+  for (const spec of ['1.0.0', '^1.0.0', '~1.0.0', 'v1.0.0', '1.x', '^1'])
+    assert.equal(update(t, spec, pkg), '^2.0.0', spec);
+});
+
+test('leaves everything that is not a simple version alone', (t) => {
   const dependencies = {
     alias: 'npm:other@^1.0.0',
     github: 'github:a/b',
@@ -139,6 +145,12 @@ test('leaves everything that is not a version or range alone', (t) => {
     tag: 'latest',
     'version-like-tag': 'v7.7-backport',
     any: '*',
+    either: '^3.0.0 || ^4.0.0',
+    'either-without-spaces': '3.0.0||4.0.0',
+    minimum: '>=1.0.0',
+    maximum: '<=6.0.3',
+    between: '>=1.0.0 <3.0.0',
+    hyphen: '1.0.0 - 2.0.0',
   };
   const pkg = { latest: '9.0.0', versions: { '9.0.0': 90 } };
   const packages = Object.fromEntries(

@@ -31,4 +31,4 @@ Options:
 
 If npm's own [`min-release-age`](https://docs.npmjs.com/cli/using-npm/config#min-release-age) or [`before`](https://docs.npmjs.com/cli/using-npm/config#before) setting is stricter than `--min-age`, it is used instead.
 
-Only dependencies with a version or range are updated. Others are left alone, such as `file:`, `npm:`, `workspace:` and GitHub dependencies, tags and `*`.
+Only simple versions are updated, such as `1.2.3`, `^1.2.3`, `~1.2.3` and `1.x`. Everything else is left alone, including ranges such as `>=1.0.0` or `^1.0.0 || ^2.0.0`, `file:`, `npm:`, `workspace:` and GitHub dependencies, tags and `*`.

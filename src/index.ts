@@ -46,12 +46,12 @@ const depSections = ['dependencies', 'devDependencies'];
 
 const msPerDay = 24 * 60 * 60 * 1000;
 
-// The lowest version that a spec allows, such as 1.2.0 for ^1.2.0.
-// Aliases, links, tags and "*" have none.
-const getCurrentVersion = (spec: string) => {
-  const range = semver.validRange(spec);
-  return range && range !== '*' ? semver.minVersion(range)?.version : undefined;
-};
+// The version in a simple spec, such as 1.2.0 for 1.2.0, ^1.2.0, ~1.2.0 or 1.2.x.
+// Others have none, because replacing them could drop versions they allow on purpose.
+const getCurrentVersion = (spec: string) =>
+  /^[\^~]?v?\d[^\s|]*$/.test(spec) && semver.validRange(spec)
+    ? semver.minVersion(spec)?.version
+    : undefined;
 
 const loadConfig = async () => {
   const configPath = path.resolve('deplift.config.json');

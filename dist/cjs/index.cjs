@@ -43,6 +43,7 @@ const defaultIgnore = [
 	"**/.docusaurus/**"
 ];
 const depSections = ["dependencies", "devDependencies"];
+const isVersionRange = (spec) => /^[\^~<>=v\s]*\d[^:/]*$/.test(spec);
 const stripPrefix = (version) => version.replace(/^\D+/, "");
 const isStableRelease = (version) => /^\d+\.\d+\.\d+$/.test(version);
 const extractSemVerParts = (semver) => semver.split(".").map(Number);
@@ -62,6 +63,21 @@ const loadConfig = async () => {
 		console.warn(`⚠️ Config file exists but is not a valid object: ${configPath}`);
 	} catch {}
 	return {};
+};
+const getCutoff = (minAge, cwd) => {
+	const daysAgo = (days) => Date.now() - days * 24 * 60 * 60 * 1e3;
+	const npmConfig = (0, node_child_process.execSync)("npm config get before min-release-age", {
+		cwd,
+		encoding: "utf8"
+	});
+	const [, before] = npmConfig.match(/^before=(.*)$/m) ?? [];
+	const [, npmMinAge] = npmConfig.match(/^min-release-age=(.*)$/m) ?? [];
+	const cutoffs = [
+		daysAgo(minAge),
+		Date.parse(before),
+		daysAgo(parseFloat(npmMinAge))
+	].filter((cutoff) => !isNaN(cutoff));
+	return new Date(Math.min(...cutoffs));
 };
 const fetchLatestVersion = async (dep, cutoff) => {
 	const { pkg } = dep;
@@ -138,7 +154,6 @@ const parseArgs = async () => {
 };
 async function main() {
 	const { dryRun, install: runInstall, major: majorCaps, minAge, pkgPath } = await parseArgs();
-	const cutoff = /* @__PURE__ */ new Date(Date.now() - minAge * 24 * 60 * 60 * 1e3);
 	if (dryRun) console.log("💡 Dry run enabled — no files will be changed or installed.");
 	const config = await loadConfig();
 	const ignorePatterns = Array.isArray(config.ignore) ? Array.from(/* @__PURE__ */ new Set([...defaultIgnore, ...config.ignore])) : defaultIgnore;
@@ -150,6 +165,7 @@ async function main() {
 	}
 	for (const packageJson of packageFiles) {
 		const packageJsonPath = node_path.default.resolve(packageJson);
+		const targetDir = node_path.default.dirname(packageJsonPath);
 		const pkgRaw = await (0, node_fs_promises.readFile)(packageJsonPath, "utf-8");
 		let pkgData;
 		try {
@@ -162,17 +178,18 @@ async function main() {
 		const dependencies = depSections.reduce((accu, section) => {
 			const sectionData = pkgData[section];
 			if (!sectionData) return accu;
-			const entries = Object.entries(sectionData).filter(([_, version]) => !version.startsWith("file:")).map(([pkg, current]) => ({
+			const entries = Object.entries(sectionData).filter(([_, version]) => isVersionRange(version)).map(([pkg, current]) => ({
 				section,
 				pkg,
 				current
 			}));
 			return [...accu, ...entries];
 		}, []);
+		const cutoff = getCutoff(minAge, targetDir);
 		const latestDeps = await Promise.all(dependencies.map((dep) => fetchLatestVersion(dep, cutoff)));
 		let updated = false;
 		for (const { section, pkg, current: rawCurrent, latest, tooNew } of latestDeps) {
-			if (tooNew) console.log(`  ⏳ [skipped] ${pkg}: ${tooNew} was published less than ${minAge} days ago`);
+			if (tooNew) console.log(`  ⏳ [skipped] ${pkg}: ${tooNew} is too new, published after ${cutoff.toISOString()}`);
 			if (!latest) continue;
 			const current = stripPrefix(rawCurrent);
 			if (current === latest) {
@@ -205,7 +222,6 @@ async function main() {
 		} else console.log(`  ✅ No changes needed for ${packageJson}.`);
 		if (!runInstall || dryRun) continue;
 		try {
-			const targetDir = node_path.default.dirname(packageJsonPath);
 			console.log("  📥 Installing...");
 			const before = minAge ? ` --before=${cutoff.toISOString()}` : "";
 			(0, node_child_process.execSync)(`npm install${before}`, {

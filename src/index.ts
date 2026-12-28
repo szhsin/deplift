@@ -42,6 +42,9 @@ const defaultIgnore = [
 ];
 const depSections = ['dependencies', 'devDependencies'];
 
+// Exact versions and ranges, but not aliases, links, tags or "*"
+const isVersionRange = (spec: string) => /^[\^~<>=v\s]*\d[^:/]*$/.test(spec);
+
 const stripPrefix = (version: string) => version.replace(/^\D+/, '');
 
 const isStableRelease = (version: string) => /^\d+\.\d+\.\d+$/.test(version);
@@ -72,6 +75,25 @@ const loadConfig = async () => {
     // no config file or cannot read, ignore silently
   }
   return {};
+};
+
+// Use the strictest of --min-age and npm's own settings for the package
+const getCutoff = (minAge: number, cwd: string) => {
+  const daysAgo = (days: number) => Date.now() - days * 24 * 60 * 60 * 1000;
+  const npmConfig = execSync('npm config get before min-release-age', {
+    cwd,
+    encoding: 'utf8',
+  });
+  const [, before] = npmConfig.match(/^before=(.*)$/m) ?? [];
+  const [, npmMinAge] = npmConfig.match(/^min-release-age=(.*)$/m) ?? [];
+
+  // Settings that aren't set become NaN
+  const cutoffs = [
+    daysAgo(minAge),
+    Date.parse(before),
+    daysAgo(parseFloat(npmMinAge)),
+  ].filter((cutoff) => !isNaN(cutoff));
+  return new Date(Math.min(...cutoffs));
 };
 
 // Find the latest version published on or before the cutoff
@@ -198,8 +220,6 @@ async function main() {
     pkgPath,
   } = await parseArgs();
 
-  const cutoff = new Date(Date.now() - minAge * 24 * 60 * 60 * 1000);
-
   if (dryRun)
     console.log('💡 Dry run enabled — no files will be changed or installed.');
 
@@ -223,6 +243,7 @@ async function main() {
 
   for (const packageJson of packageFiles) {
     const packageJsonPath = path.resolve(packageJson);
+    const targetDir = path.dirname(packageJsonPath);
     const pkgRaw = await readFile(packageJsonPath, 'utf-8');
 
     let pkgData: PackageJson;
@@ -241,12 +262,13 @@ async function main() {
       if (!sectionData) return accu;
 
       const entries = Object.entries(sectionData)
-        .filter(([_, version]) => !version.startsWith('file:'))
+        .filter(([_, version]) => isVersionRange(version))
         .map<dependency>(([pkg, current]) => ({ section, pkg, current }));
 
       return [...accu, ...entries];
     }, []);
 
+    const cutoff = getCutoff(minAge, targetDir);
     const latestDeps = await Promise.all(
       dependencies.map((dep) => fetchLatestVersion(dep, cutoff)),
     );
@@ -261,7 +283,7 @@ async function main() {
     } of latestDeps) {
       if (tooNew) {
         console.log(
-          `  ⏳ [skipped] ${pkg}: ${tooNew} was published less than ${minAge} days ago`,
+          `  ⏳ [skipped] ${pkg}: ${tooNew} is too new, published after ${cutoff.toISOString()}`,
         );
       }
 
@@ -325,7 +347,6 @@ async function main() {
     if (!runInstall || dryRun) continue;
 
     try {
-      const targetDir = path.dirname(packageJsonPath);
       console.log('  📥 Installing...');
       // Apply the same cutoff to indirect dependencies
       const before = minAge ? ` --before=${cutoff.toISOString()}` : '';

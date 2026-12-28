@@ -28,3 +28,7 @@ Options:
   -v, --version  Show version number                             [boolean]
   -h, --help     Show help
 ```
+
+If npm's own [`min-release-age`](https://docs.npmjs.com/cli/using-npm/config#min-release-age) or [`before`](https://docs.npmjs.com/cli/using-npm/config#before) setting is stricter than `--min-age`, it is used instead.
+
+Only dependencies with a version or range are updated. Others are left alone, such as `file:`, `npm:`, `workspace:` and GitHub dependencies, tags and `*`.

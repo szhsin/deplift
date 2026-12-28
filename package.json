@@ -23,8 +23,8 @@
   ],
   "scripts": {
     "start": "run-p watch \"types -- --watch\"",
-    "bundle": "rollup -c",
-    "watch": "rollup -c -w",
+    "bundle": "rolldown -c",
+    "watch": "rolldown -c -w",
     "clean": "rm -Rf dist types",
     "types": "tsc",
     "pret": "prettier -c .",
@@ -35,20 +35,15 @@
     "deplift:dry-run": "node ./dist/cjs/index.cjs --dry-run"
   },
   "devDependencies": {
-    "@babel/core": "^7.29.0",
-    "@babel/preset-env": "^7.29.0",
-    "@babel/preset-typescript": "^7.28.5",
-    "@rollup/plugin-babel": "^6.1.0",
-    "@rollup/plugin-node-resolve": "^16.0.3",
-    "@types/node": "^25.3.2",
+    "@types/node": "^26.6.12",
     "@types/yargs": "^17.0.35",
-    "npm-run-all2": "^8.0.4",
-    "prettier": "^3.8.1",
-    "rollup": "^4.59.0",
-    "typescript": "^5.9.3"
+    "npm-run-all2": "^9.1.0",
+    "prettier": "^3.10.3",
+    "rolldown": "^1.6.0",
+    "typescript": "^6.0.3"
   },
   "dependencies": {
     "fast-glob": "^3.3.3",
-    "yargs": "^18.0.0"
+    "yargs": "^18.2.1"
   }
 }

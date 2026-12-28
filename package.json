@@ -30,12 +30,14 @@
     "pret": "prettier -c .",
     "pret:fix": "prettier -w .",
     "prepare": "rm -Rf types/__tests__",
-    "build": "run-s pret clean types bundle",
+    "build": "run-s pret clean types bundle test",
     "deplift": "node ./dist/cjs/index.cjs",
-    "deplift:dry-run": "node ./dist/cjs/index.cjs --dry-run"
+    "deplift:dry-run": "node ./dist/cjs/index.cjs --dry-run",
+    "test": "node --test test/*.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "@types/semver": "^7.8.0",
     "@types/yargs": "^17.0.35",
     "npm-run-all2": "^9.1.0",
     "prettier": "^3.10.3",
@@ -44,6 +46,7 @@
   },
   "dependencies": {
     "fast-glob": "^3.3.3",
+    "semver": "^7.8.6",
     "yargs": "^18.2.1"
   }
 }

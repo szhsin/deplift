@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { readFile, writeFile } from 'node:fs/promises';
 import { execSync } from 'node:child_process';
 import fg from 'fast-glob';
+import semver from 'semver';
 import yargs from 'yargs';
 import { hideBin } from 'yargs/helpers';
 
@@ -21,6 +22,7 @@ interface PackageJson {
 interface dependency {
   section: string;
   pkg: string;
+  spec: string;
   current: string;
   latest?: string;
   tooNew?: string;
@@ -42,23 +44,14 @@ const defaultIgnore = [
 ];
 const depSections = ['dependencies', 'devDependencies'];
 
-// Exact versions and ranges, but not aliases, links, tags or "*"
-const isVersionRange = (spec: string) => /^[\^~<>=v\s]*\d[^:/]*$/.test(spec);
+const msPerDay = 24 * 60 * 60 * 1000;
 
-const stripPrefix = (version: string) => version.replace(/^\D+/, '');
-
-const isStableRelease = (version: string) => /^\d+\.\d+\.\d+$/.test(version);
-
-const extractSemVerParts = (semver: string) => semver.split('.').map(Number);
-
-function isSemVerGreater(v1: string, v2: string) {
-  const [major1, minor1, patch1] = extractSemVerParts(v1);
-  const [major2, minor2, patch2] = extractSemVerParts(v2);
-
-  if (major1 !== major2) return major1 > major2;
-  if (minor1 !== minor2) return minor1 > minor2;
-  return patch1 > patch2;
-}
+// The lowest version that a spec allows, such as 1.2.0 for ^1.2.0.
+// Aliases, links, tags and "*" have none.
+const getCurrentVersion = (spec: string) => {
+  const range = semver.validRange(spec);
+  return range && range !== '*' ? semver.minVersion(range)?.version : undefined;
+};
 
 const loadConfig = async () => {
   const configPath = path.resolve('deplift.config.json');
@@ -78,22 +71,41 @@ const loadConfig = async () => {
 };
 
 // Use the strictest of --min-age and npm's own settings for the package
-const getCutoff = (minAge: number, cwd: string) => {
-  const daysAgo = (days: number) => Date.now() - days * 24 * 60 * 60 * 1000;
-  const npmConfig = execSync('npm config get before min-release-age', {
-    cwd,
-    encoding: 'utf8',
-  });
-  const [, before] = npmConfig.match(/^before=(.*)$/m) ?? [];
-  const [, npmMinAge] = npmConfig.match(/^min-release-age=(.*)$/m) ?? [];
+const getAgeLimit = (minAge: number, packageDir: string) => {
+  const daysAgo = (days: number) => Date.now() - days * msPerDay;
+  const npm = (args: string, cwd = packageDir) =>
+    execSync(`npm ${args}`, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
 
-  // Settings that aren't set become NaN
-  const cutoffs = [
-    daysAgo(minAge),
-    Date.parse(before),
-    daysAgo(parseFloat(npmMinAge)),
-  ].filter((cutoff) => !isNaN(cutoff));
-  return new Date(Math.min(...cutoffs));
+  let npmVersion = '0.0.0';
+  let npmCutoffs: number[] = [];
+  try {
+    npmVersion = npm('--version');
+    // In a workspace, npm only shows its settings from the root folder
+    const config = npm('config get before min-release-age', npm('prefix'));
+    const [, before] = config.match(/^before=(.*)$/m) ?? [];
+    const [, days] = config.match(/^min-release-age=(.*)$/m) ?? [];
+    // Settings that aren't set become NaN
+    npmCutoffs = [Date.parse(before), daysAgo(parseFloat(days))].filter(
+      (time) => !isNaN(time),
+    );
+  } catch (err: any) {
+    console.warn(`  ⚠️ Failed to read npm's age settings: ${err.message}`);
+  }
+
+  const time = Math.min(daysAgo(minAge), ...npmCutoffs);
+  const isSetInNpm = npmCutoffs.includes(time);
+  const cutoff = new Date(time);
+
+  let npmOption = '';
+  if (semver.lt(npmVersion, '11.10.0')) {
+    // These versions don't support min-release-age
+    if (minAge || isSetInNpm) npmOption = ` --before=${cutoff.toISOString()}`;
+  } else if (minAge && !isSetInNpm) {
+    // Not --before, which npm 11.10 to 11.14 reject if min-release-age is set
+    npmOption = ` --min-release-age=${minAge}`;
+  }
+
+  return { cutoff, npmOption };
 };
 
 // Find the latest version published on or before the cutoff
@@ -101,7 +113,7 @@ const fetchLatestVersion = async (
   dep: dependency,
   cutoff: Date,
 ): Promise<dependency> => {
-  const { pkg } = dep;
+  const { pkg, current } = dep;
   try {
     const res = await fetch(`https://registry.npmjs.org/${pkg}`);
     if (!res.ok) {
@@ -111,21 +123,23 @@ const fetchLatestVersion = async (
     const metadata = (await res.json()) as PackageMetadata;
     const { time, versions } = metadata;
     const { latest } = metadata['dist-tags'];
-    const current = stripPrefix(dep.current);
     const isOldEnough = (version: string) => new Date(time[version]) <= cutoff;
 
     if (latest === current || isOldEnough(latest)) return { ...dep, latest };
 
+    const allowPrerelease =
+      semver.prerelease(latest) && semver.prerelease(current);
     const [newestOldEnough] = Object.keys(versions)
       .filter(
         (version) =>
-          isStableRelease(version) &&
+          semver.valid(version) &&
+          (allowPrerelease || !semver.prerelease(version)) &&
           isOldEnough(version) &&
           !versions[version].deprecated &&
-          isSemVerGreater(latest, version) &&
-          !isSemVerGreater(current, version),
+          semver.lt(version, latest) &&
+          semver.gte(version, current),
       )
-      .sort((v1, v2) => (isSemVerGreater(v1, v2) ? -1 : 1));
+      .sort(semver.rcompare);
 
     return { ...dep, latest: newestOldEnough, tooNew: latest };
   } catch (err: any) {
@@ -261,26 +275,23 @@ async function main() {
 
       if (!sectionData) return accu;
 
-      const entries = Object.entries(sectionData)
-        .filter(([_, version]) => isVersionRange(version))
-        .map<dependency>(([pkg, current]) => ({ section, pkg, current }));
+      const entries = Object.entries(sectionData).flatMap<dependency>(
+        ([pkg, spec]) => {
+          const current = getCurrentVersion(spec);
+          return current ? [{ section, pkg, spec, current }] : [];
+        },
+      );
 
       return [...accu, ...entries];
     }, []);
 
-    const cutoff = getCutoff(minAge, targetDir);
+    const { cutoff, npmOption } = getAgeLimit(minAge, targetDir);
     const latestDeps = await Promise.all(
       dependencies.map((dep) => fetchLatestVersion(dep, cutoff)),
     );
 
     let updated = false;
-    for (const {
-      section,
-      pkg,
-      current: rawCurrent,
-      latest,
-      tooNew,
-    } of latestDeps) {
+    for (const { section, pkg, spec, current, latest, tooNew } of latestDeps) {
       if (tooNew) {
         console.log(
           `  ⏳ [skipped] ${pkg}: ${tooNew} is too new, published after ${cutoff.toISOString()}`,
@@ -290,29 +301,27 @@ async function main() {
       // Failed to fetch the pkg, or no version is old enough
       if (!latest) continue;
 
-      const current = stripPrefix(rawCurrent);
-
       if (current === latest) {
         console.log(`    ${pkg} is already up to date (${latest})`);
         continue;
       }
 
-      if (isStableRelease(current) && !isStableRelease(latest)) {
+      if (semver.prerelease(latest) && !semver.prerelease(current)) {
         console.log(
           `  ⚠️ [skipped] ${pkg}: latest version is not a stable release (${latest})`,
         );
         continue;
       }
 
-      if (isSemVerGreater(current, latest)) {
+      if (semver.gt(current, latest)) {
         console.log(
           `  ⚠️ [skipped] ${pkg}: current (${current}) version is higher than the latest (${latest})`,
         );
         continue;
       }
 
-      const [currentMajor] = extractSemVerParts(current);
-      const [latestMajor] = extractSemVerParts(latest);
+      const currentMajor = semver.major(current);
+      const latestMajor = semver.major(latest);
       if (currentMajor <= majorCaps[pkg] && latestMajor > majorCaps[pkg]) {
         console.log(
           `  ⚠️ [skipped] ${pkg}: ${latest} is available, but the major version is capped at v${majorCaps[pkg]}`,
@@ -323,7 +332,7 @@ async function main() {
       console.log(
         `  ${
           currentMajor === latestMajor ? '✔' : '🚨[major]'
-        } ${pkg}(${section}): ${rawCurrent} → ^${latest}`,
+        } ${pkg}(${section}): ${spec} → ^${latest}`,
       );
 
       updated = true;
@@ -349,9 +358,11 @@ async function main() {
     try {
       console.log('  📥 Installing...');
       // Apply the same cutoff to indirect dependencies
-      const before = minAge ? ` --before=${cutoff.toISOString()}` : '';
-      execSync(`npm install${before}`, { stdio: 'inherit', cwd: targetDir });
-      execSync(`npm audit fix${before}`, { stdio: 'inherit', cwd: targetDir });
+      execSync(`npm install${npmOption}`, { stdio: 'inherit', cwd: targetDir });
+      execSync(`npm audit fix${npmOption}`, {
+        stdio: 'inherit',
+        cwd: targetDir,
+      });
     } catch (err: any) {
       console.error(`  ❌ Failed to install in ${packageJson}: ${err.message}`);
     }

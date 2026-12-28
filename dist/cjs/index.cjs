@@ -27,10 +27,12 @@ let node_url = require("node:url");
 let node_fs_promises = require("node:fs/promises");
 let node_child_process = require("node:child_process");
 let fast_glob = require("fast-glob");
+let semver = require("semver");
 let yargs = require("yargs");
 let yargs_helpers = require("yargs/helpers");
 node_path = __toESM(node_path, 1);
 fast_glob = __toESM(fast_glob, 1);
+semver = __toESM(semver, 1);
 yargs = __toESM(yargs, 1);
 // src/index.ts
 const __dirname$1 = (0, node_path.dirname)((0, node_url.fileURLToPath)(require("url").pathToFileURL(__filename).href));
@@ -43,17 +45,11 @@ const defaultIgnore = [
 	"**/.docusaurus/**"
 ];
 const depSections = ["dependencies", "devDependencies"];
-const isVersionRange = (spec) => /^[\^~<>=v\s]*\d[^:/]*$/.test(spec);
-const stripPrefix = (version) => version.replace(/^\D+/, "");
-const isStableRelease = (version) => /^\d+\.\d+\.\d+$/.test(version);
-const extractSemVerParts = (semver) => semver.split(".").map(Number);
-function isSemVerGreater(v1, v2) {
-	const [major1, minor1, patch1] = extractSemVerParts(v1);
-	const [major2, minor2, patch2] = extractSemVerParts(v2);
-	if (major1 !== major2) return major1 > major2;
-	if (minor1 !== minor2) return minor1 > minor2;
-	return patch1 > patch2;
-}
+const msPerDay = 864e5;
+const getCurrentVersion = (spec) => {
+	const range = semver.default.validRange(spec);
+	return range && range !== "*" ? semver.default.minVersion(range)?.version : void 0;
+};
 const loadConfig = async () => {
 	const configPath = node_path.default.resolve("deplift.config.json");
 	try {
@@ -64,36 +60,51 @@ const loadConfig = async () => {
 	} catch {}
 	return {};
 };
-const getCutoff = (minAge, cwd) => {
-	const daysAgo = (days) => Date.now() - days * 24 * 60 * 60 * 1e3;
-	const npmConfig = (0, node_child_process.execSync)("npm config get before min-release-age", {
+const getAgeLimit = (minAge, packageDir) => {
+	const daysAgo = (days) => Date.now() - days * msPerDay;
+	const npm = (args, cwd = packageDir) => (0, node_child_process.execSync)(`npm ${args}`, {
 		cwd,
-		encoding: "utf8"
-	});
-	const [, before] = npmConfig.match(/^before=(.*)$/m) ?? [];
-	const [, npmMinAge] = npmConfig.match(/^min-release-age=(.*)$/m) ?? [];
-	const cutoffs = [
-		daysAgo(minAge),
-		Date.parse(before),
-		daysAgo(parseFloat(npmMinAge))
-	].filter((cutoff) => !isNaN(cutoff));
-	return new Date(Math.min(...cutoffs));
+		encoding: "utf8",
+		stdio: "pipe"
+	}).trim();
+	let npmVersion = "0.0.0";
+	let npmCutoffs = [];
+	try {
+		npmVersion = npm("--version");
+		const config = npm("config get before min-release-age", npm("prefix"));
+		const [, before] = config.match(/^before=(.*)$/m) ?? [];
+		const [, days] = config.match(/^min-release-age=(.*)$/m) ?? [];
+		npmCutoffs = [Date.parse(before), daysAgo(parseFloat(days))].filter((time) => !isNaN(time));
+	} catch (err) {
+		console.warn(`  ⚠️ Failed to read npm's age settings: ${err.message}`);
+	}
+	const time = Math.min(daysAgo(minAge), ...npmCutoffs);
+	const isSetInNpm = npmCutoffs.includes(time);
+	const cutoff = new Date(time);
+	let npmOption = "";
+	if (semver.default.lt(npmVersion, "11.10.0")) {
+		if (minAge || isSetInNpm) npmOption = ` --before=${cutoff.toISOString()}`;
+	} else if (minAge && !isSetInNpm) npmOption = ` --min-release-age=${minAge}`;
+	return {
+		cutoff,
+		npmOption
+	};
 };
 const fetchLatestVersion = async (dep, cutoff) => {
-	const { pkg } = dep;
+	const { pkg, current } = dep;
 	try {
 		const res = await fetch(`https://registry.npmjs.org/${pkg}`);
 		if (!res.ok) throw new Error(`status: ${res.status}`);
 		const metadata = await res.json();
 		const { time, versions } = metadata;
 		const { latest } = metadata["dist-tags"];
-		const current = stripPrefix(dep.current);
 		const isOldEnough = (version) => new Date(time[version]) <= cutoff;
 		if (latest === current || isOldEnough(latest)) return {
 			...dep,
 			latest
 		};
-		const [newestOldEnough] = Object.keys(versions).filter((version) => isStableRelease(version) && isOldEnough(version) && !versions[version].deprecated && isSemVerGreater(latest, version) && !isSemVerGreater(current, version)).sort((v1, v2) => isSemVerGreater(v1, v2) ? -1 : 1);
+		const allowPrerelease = semver.default.prerelease(latest) && semver.default.prerelease(current);
+		const [newestOldEnough] = Object.keys(versions).filter((version) => semver.default.valid(version) && (allowPrerelease || !semver.default.prerelease(version)) && isOldEnough(version) && !versions[version].deprecated && semver.default.lt(version, latest) && semver.default.gte(version, current)).sort(semver.default.rcompare);
 		return {
 			...dep,
 			latest: newestOldEnough,
@@ -178,39 +189,42 @@ async function main() {
 		const dependencies = depSections.reduce((accu, section) => {
 			const sectionData = pkgData[section];
 			if (!sectionData) return accu;
-			const entries = Object.entries(sectionData).filter(([_, version]) => isVersionRange(version)).map(([pkg, current]) => ({
-				section,
-				pkg,
-				current
-			}));
+			const entries = Object.entries(sectionData).flatMap(([pkg, spec]) => {
+				const current = getCurrentVersion(spec);
+				return current ? [{
+					section,
+					pkg,
+					spec,
+					current
+				}] : [];
+			});
 			return [...accu, ...entries];
 		}, []);
-		const cutoff = getCutoff(minAge, targetDir);
+		const { cutoff, npmOption } = getAgeLimit(minAge, targetDir);
 		const latestDeps = await Promise.all(dependencies.map((dep) => fetchLatestVersion(dep, cutoff)));
 		let updated = false;
-		for (const { section, pkg, current: rawCurrent, latest, tooNew } of latestDeps) {
+		for (const { section, pkg, spec, current, latest, tooNew } of latestDeps) {
 			if (tooNew) console.log(`  ⏳ [skipped] ${pkg}: ${tooNew} is too new, published after ${cutoff.toISOString()}`);
 			if (!latest) continue;
-			const current = stripPrefix(rawCurrent);
 			if (current === latest) {
 				console.log(`    ${pkg} is already up to date (${latest})`);
 				continue;
 			}
-			if (isStableRelease(current) && !isStableRelease(latest)) {
+			if (semver.default.prerelease(latest) && !semver.default.prerelease(current)) {
 				console.log(`  ⚠️ [skipped] ${pkg}: latest version is not a stable release (${latest})`);
 				continue;
 			}
-			if (isSemVerGreater(current, latest)) {
+			if (semver.default.gt(current, latest)) {
 				console.log(`  ⚠️ [skipped] ${pkg}: current (${current}) version is higher than the latest (${latest})`);
 				continue;
 			}
-			const [currentMajor] = extractSemVerParts(current);
-			const [latestMajor] = extractSemVerParts(latest);
+			const currentMajor = semver.default.major(current);
+			const latestMajor = semver.default.major(latest);
 			if (currentMajor <= majorCaps[pkg] && latestMajor > majorCaps[pkg]) {
 				console.log(`  ⚠️ [skipped] ${pkg}: ${latest} is available, but the major version is capped at v${majorCaps[pkg]}`);
 				continue;
 			}
-			console.log(`  ${currentMajor === latestMajor ? "✔" : "🚨[major]"} ${pkg}(${section}): ${rawCurrent} → ^${latest}`);
+			console.log(`  ${currentMajor === latestMajor ? "✔" : "🚨[major]"} ${pkg}(${section}): ${spec} → ^${latest}`);
 			updated = true;
 			if (!dryRun) pkgData[section][pkg] = `^${latest}`;
 		}
@@ -223,12 +237,11 @@ async function main() {
 		if (!runInstall || dryRun) continue;
 		try {
 			console.log("  📥 Installing...");
-			const before = minAge ? ` --before=${cutoff.toISOString()}` : "";
-			(0, node_child_process.execSync)(`npm install${before}`, {
+			(0, node_child_process.execSync)(`npm install${npmOption}`, {
 				stdio: "inherit",
 				cwd: targetDir
 			});
-			(0, node_child_process.execSync)(`npm audit fix${before}`, {
+			(0, node_child_process.execSync)(`npm audit fix${npmOption}`, {
 				stdio: "inherit",
 				cwd: targetDir
 			});

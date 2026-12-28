@@ -2,7 +2,7 @@ import { defineConfig } from 'rolldown';
 
 export default defineConfig({
   platform: 'node',
-  external: ['fast-glob', 'yargs', 'yargs/helpers'],
+  external: ['fast-glob', 'semver', 'yargs', 'yargs/helpers'],
   transform: {
     target: ['node20.19'], // The oldest version that yargs supports
   },

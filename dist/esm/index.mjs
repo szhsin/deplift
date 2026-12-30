@@ -75,7 +75,8 @@ const fetchLatestVersion = async (dep, cutoff, majorCap = 1e400) => {
 			latest
 		};
 		const allowPrerelease = semver.prerelease(latest) && semver.prerelease(current);
-		const [newestAllowed] = Object.keys(versions).filter((version) => semver.valid(version) && (allowPrerelease || !semver.prerelease(version)) && isOldEnough(version) && !isCapped(version) && !versions[version].deprecated && semver.lt(version, latest) && semver.gte(version, current)).sort(semver.rcompare);
+		const allowed = Object.keys(versions).filter((version) => semver.valid(version) && (allowPrerelease || !semver.prerelease(version)) && isOldEnough(version) && !isCapped(version) && semver.lt(version, latest) && semver.gte(version, current)).sort(semver.rcompare);
+		const newestAllowed = allowed.find((version) => !versions[version].deprecated) ?? allowed[0];
 		const skipped = isCapped(latest) ? `⚠️ [skipped] ${pkg}: ${latest} is available, but the major version is capped at v${majorCap}` : `⏳ [skipped] ${pkg}: ${latest} is too new, published after ${cutoff.toISOString()}`;
 		return {
 			...dep,

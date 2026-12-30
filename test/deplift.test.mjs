@@ -130,6 +130,25 @@ test('updates a capped package to the newest version within its cap', (t) => {
   assert.equal(update1('2.0.0', 30, '^1.10.0'), '^1.10.0');
 });
 
+test('uses a deprecated version only if the current one and all newer ones are', (t) => {
+  const args = ['--no-install', '--major', 'pkg=1'];
+  const versions = { '1.0.0': 90, '1.1.0': 60, '1.2.0': 40, '2.0.0': 30 };
+  const updateWith = (...deprecated) =>
+    update(
+      t,
+      '^1.0.0',
+      {
+        latest: '2.0.0',
+        versions,
+        deprecated: Object.fromEntries(deprecated.map((v) => [v, 'old'])),
+      },
+      { args },
+    );
+  assert.equal(updateWith('1.0.0', '1.1.0', '1.2.0'), '^1.2.0');
+  assert.equal(updateWith('1.0.0', '1.2.0'), '^1.1.0');
+  assert.equal(updateWith('1.1.0', '1.2.0'), '^1.0.0');
+});
+
 test('ignores the cap if the current version is already above it', (t) => {
   const versions = { '1.5.0': 90, '2.0.0': 60, '3.0.0': 30 };
   const args = ['--no-install', '--major', 'pkg=1'];

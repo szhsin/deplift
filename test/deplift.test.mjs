@@ -108,6 +108,37 @@ test('--major caps the major version', (t) => {
   assert.equal(update(t, '^1.0.0', pkg), '^2.0.0');
 });
 
+test('updates a capped package to the newest version within its cap', (t) => {
+  const args = ['--no-install', '--major', 'pkg=1'];
+  const versions = {
+    '1.0.0': 90,
+    '1.9.0': 60,
+    '1.10.0': 40,
+    '1.11.0-beta.1': 30,
+    '1.11.0': 1,
+  };
+  const update1 = (latest, days, spec = '^1.0.0') =>
+    update(
+      t,
+      spec,
+      { latest, versions: { ...versions, [latest]: days } },
+      { args },
+    );
+  assert.equal(update1('2.0.0', 30), '^1.10.0');
+  assert.equal(update1('2.0.0', 1), '^1.10.0');
+  assert.equal(update1('2.0.0-beta.1', 30), '^1.10.0');
+  assert.equal(update1('2.0.0', 30, '^1.10.0'), '^1.10.0');
+});
+
+test('ignores the cap if the current version is already above it', (t) => {
+  const versions = { '1.5.0': 90, '2.0.0': 60, '3.0.0': 30 };
+  const args = ['--no-install', '--major', 'pkg=1'];
+  assert.equal(
+    update(t, '^2.0.0', { latest: '3.0.0', versions }, { args }),
+    '^3.0.0',
+  );
+});
+
 test('never downgrades a prerelease', (t) => {
   const versions = { '1.0.0': 60, '1.0.1-rc.1': 20, '1.0.2': 1 };
   const pkg = { latest: '1.0.2', versions };

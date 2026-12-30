@@ -25,7 +25,7 @@ interface dependency {
   spec: string;
   current: string;
   latest?: string;
-  tooNew?: string;
+  skipped?: string;
 }
 
 interface PackageMetadata {
@@ -108,10 +108,11 @@ const getAgeLimit = (minAge: number, packageDir: string) => {
   return { cutoff, npmOption };
 };
 
-// Find the latest version published on or before the cutoff
+// Find the latest version within the major cap, published on or before the cutoff
 const fetchLatestVersion = async (
   dep: dependency,
   cutoff: Date,
+  majorCap = Infinity,
 ): Promise<dependency> => {
   const { pkg, current } = dep;
   try {
@@ -124,24 +125,32 @@ const fetchLatestVersion = async (
     const { time, versions } = metadata;
     const { latest } = metadata['dist-tags'];
     const isOldEnough = (version: string) => new Date(time[version]) <= cutoff;
+    // The cap doesn't apply if the current version is already above it
+    const isCapped = (version: string) =>
+      semver.major(current) <= majorCap && semver.major(version) > majorCap;
 
-    if (latest === current || isOldEnough(latest)) return { ...dep, latest };
+    if (latest === current || (isOldEnough(latest) && !isCapped(latest)))
+      return { ...dep, latest };
 
     const allowPrerelease =
       semver.prerelease(latest) && semver.prerelease(current);
-    const [newestOldEnough] = Object.keys(versions)
+    const [newestAllowed] = Object.keys(versions)
       .filter(
         (version) =>
           semver.valid(version) &&
           (allowPrerelease || !semver.prerelease(version)) &&
           isOldEnough(version) &&
+          !isCapped(version) &&
           !versions[version].deprecated &&
           semver.lt(version, latest) &&
           semver.gte(version, current),
       )
       .sort(semver.rcompare);
 
-    return { ...dep, latest: newestOldEnough, tooNew: latest };
+    const skipped = isCapped(latest)
+      ? `⚠️ [skipped] ${pkg}: ${latest} is available, but the major version is capped at v${majorCap}`
+      : `⏳ [skipped] ${pkg}: ${latest} is too new, published after ${cutoff.toISOString()}`;
+    return { ...dep, latest: newestAllowed, skipped };
   } catch (err: any) {
     console.warn(`  ⚠️ Failed to fetch version for ${pkg}: ${err.message}`);
   }
@@ -287,18 +296,16 @@ async function main() {
 
     const { cutoff, npmOption } = getAgeLimit(minAge, targetDir);
     const latestDeps = await Promise.all(
-      dependencies.map((dep) => fetchLatestVersion(dep, cutoff)),
+      dependencies.map((dep) =>
+        fetchLatestVersion(dep, cutoff, majorCaps[dep.pkg]),
+      ),
     );
 
     let updated = false;
-    for (const { section, pkg, spec, current, latest, tooNew } of latestDeps) {
-      if (tooNew) {
-        console.log(
-          `  ⏳ [skipped] ${pkg}: ${tooNew} is too new, published after ${cutoff.toISOString()}`,
-        );
-      }
+    for (const { section, pkg, spec, current, latest, skipped } of latestDeps) {
+      if (skipped) console.log(`  ${skipped}`);
 
-      // Failed to fetch the pkg, or no version is old enough
+      // Failed to fetch the pkg, or no version is allowed
       if (!latest) continue;
 
       if (current === latest) {
@@ -322,13 +329,6 @@ async function main() {
 
       const currentMajor = semver.major(current);
       const latestMajor = semver.major(latest);
-      if (currentMajor <= majorCaps[pkg] && latestMajor > majorCaps[pkg]) {
-        console.log(
-          `  ⚠️ [skipped] ${pkg}: ${latest} is available, but the major version is capped at v${majorCaps[pkg]}`,
-        );
-        continue;
-      }
-
       console.log(
         `  ${
           currentMajor === latestMajor ? '✔' : '🚨[major]'

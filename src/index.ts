@@ -138,16 +138,22 @@ const fetchLatestVersion = async (
       .filter(
         (version) =>
           semver.valid(version) &&
-          (allowPrerelease || !semver.prerelease(version)) &&
-          isOldEnough(version) &&
+          (allowPrerelease ||
+            !semver.prerelease(version) ||
+            version === current) &&
           !isCapped(version) &&
-          semver.lt(version, latest) &&
+          semver.lte(version, latest) &&
           semver.gte(version, current),
       )
       .sort(semver.rcompare);
-    // Old majors are often deprecated completely, so only avoid it if possible
-    const newestAllowed =
-      allowed.find((version) => !versions[version].deprecated) ?? allowed[0];
+    // Old majors are often deprecated completely. Otherwise, avoid deprecated
+    // versions, even if that means waiting for one that is still too new.
+    const supported = allowed.filter(
+      (version) => !versions[version].deprecated,
+    );
+    const newestAllowed = (supported.length ? supported : allowed).find(
+      isOldEnough,
+    );
 
     const skipped = isCapped(latest)
       ? `⚠️ [skipped] ${pkg}: ${latest} is available, but the major version is capped at v${majorCap}`
@@ -193,12 +199,11 @@ const parseArgs = async () => {
           }
           const key = pair.slice(0, idx);
           const value = pair.slice(idx + 1);
-          const num = Number(value);
-          if (isNaN(num))
+          if (!/^\d+$/.test(value))
             throw new Error(
-              `Invalid --major version "${value}" for "${key}", expected a number`,
+              `Invalid --major version "${value}" for "${key}", expected a whole number`,
             );
-          result[key] = num;
+          result[key] = Number(value);
         }
         return result;
       },

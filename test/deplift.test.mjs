@@ -130,23 +130,55 @@ test('updates a capped package to the newest version within its cap', (t) => {
   assert.equal(update1('2.0.0', 30, '^1.10.0'), '^1.10.0');
 });
 
-test('uses a deprecated version only if the current one and all newer ones are', (t) => {
-  const args = ['--no-install', '--major', 'pkg=1'];
-  const versions = { '1.0.0': 90, '1.1.0': 60, '1.2.0': 40, '2.0.0': 30 };
-  const updateWith = (...deprecated) =>
+test('uses a deprecated version only if all allowed versions are deprecated', (t) => {
+  const latest = '3.0.0';
+  const updateWith = (spec, versions, deprecated) =>
     update(
       t,
-      '^1.0.0',
+      spec,
       {
-        latest: '2.0.0',
-        versions,
-        deprecated: Object.fromEntries(deprecated.map((v) => [v, 'old'])),
+        latest,
+        versions: { ...versions, [latest]: 30 },
+        deprecated: Object.fromEntries(deprecated.map((v) => [v, 'broken'])),
       },
-      { args },
+      { args: ['--no-install', '--major', 'pkg=2'] },
     );
-  assert.equal(updateWith('1.0.0', '1.1.0', '1.2.0'), '^1.2.0');
-  assert.equal(updateWith('1.0.0', '1.2.0'), '^1.1.0');
-  assert.equal(updateWith('1.1.0', '1.2.0'), '^1.0.0');
+  const versions = { '2.0.0': 90, '2.1.0': 60, '2.2.0': 40 };
+  const all = Object.keys(versions);
+  assert.equal(updateWith('^2.0.0', versions, all), '^2.2.0');
+  assert.equal(updateWith('^2.0.0', versions, ['2.0.0', '2.2.0']), '^2.1.0');
+  assert.equal(updateWith('^2.0.0', versions, ['2.1.0', '2.2.0']), '^2.0.0');
+
+  // Not if one that isn't deprecated is too new, including the current one
+  const fixedToday = { ...versions, '2.2.1': 1 };
+  assert.equal(updateWith('^2.0.0', fixedToday, all), '^2.0.0');
+  assert.equal(
+    updateWith('^1.5.9', { '1.5.9': 1, '2.0.0': 90 }, ['2.0.0']),
+    '^1.5.9',
+  );
+
+  // Not from a prerelease that isn't deprecated
+  const prerelease = { '2.0.0-rc.1': 95, '2.0.0': 90 };
+  assert.equal(updateWith('^2.0.0-rc.1', prerelease, ['2.0.0']), '^2.0.0-rc.1');
+});
+
+test('waits for the latest version instead of using a deprecated one', (t) => {
+  const pkg = {
+    latest: '2.0.1',
+    versions: { '1.0.0': 90, '2.0.0': 10, '2.0.1': 1 },
+    deprecated: { '1.0.0': 'old', '2.0.0': 'broken, use 2.0.1' },
+  };
+  assert.equal(update(t, '^1.0.0', pkg), '^1.0.0');
+});
+
+test('rejects a --major version that is not a whole number', (t) => {
+  for (const version of ['5.8', 'abc', '']) {
+    const files = { 'package.json': {} };
+    const args = ['--no-install', '--major', `pkg=${version}`];
+    const { status, output } = run(t, { files, args });
+    assert.equal(status, 1);
+    assert.match(output, /Invalid --major version/);
+  }
 });
 
 test('ignores the cap if the current version is already above it', (t) => {

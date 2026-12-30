@@ -75,8 +75,9 @@ const fetchLatestVersion = async (dep, cutoff, majorCap = 1e400) => {
 			latest
 		};
 		const allowPrerelease = semver.prerelease(latest) && semver.prerelease(current);
-		const allowed = Object.keys(versions).filter((version) => semver.valid(version) && (allowPrerelease || !semver.prerelease(version)) && isOldEnough(version) && !isCapped(version) && semver.lt(version, latest) && semver.gte(version, current)).sort(semver.rcompare);
-		const newestAllowed = allowed.find((version) => !versions[version].deprecated) ?? allowed[0];
+		const allowed = Object.keys(versions).filter((version) => semver.valid(version) && (allowPrerelease || !semver.prerelease(version) || version === current) && !isCapped(version) && semver.lte(version, latest) && semver.gte(version, current)).sort(semver.rcompare);
+		const supported = allowed.filter((version) => !versions[version].deprecated);
+		const newestAllowed = (supported.length ? supported : allowed).find(isOldEnough);
 		const skipped = isCapped(latest) ? `⚠️ [skipped] ${pkg}: ${latest} is available, but the major version is capped at v${majorCap}` : `⏳ [skipped] ${pkg}: ${latest} is too new, published after ${cutoff.toISOString()}`;
 		return {
 			...dep,
@@ -109,9 +110,8 @@ const parseArgs = async () => {
 				if (idx === -1) throw new Error(`Invalid --major value "${pair}", expected dep=version`);
 				const key = pair.slice(0, idx);
 				const value = pair.slice(idx + 1);
-				const num = Number(value);
-				if (isNaN(num)) throw new Error(`Invalid --major version "${value}" for "${key}", expected a number`);
-				result[key] = num;
+				if (!/^\d+$/.test(value)) throw new Error(`Invalid --major version "${value}" for "${key}", expected a whole number`);
+				result[key] = Number(value);
 			}
 			return result;
 		}

@@ -181,6 +181,24 @@ test('rejects a --major version that is not a whole number', (t) => {
   }
 });
 
+test('updates a capped prerelease only to a stable version', (t) => {
+  const args = ['--no-install', '--major', 'pkg=1'];
+  const versions = {
+    '1.0.0-rc.1': 90,
+    '1.10.0-canary.1': 30,
+    '2.0.0-rc.1': 20,
+  };
+  const updateWith = (extra) =>
+    update(
+      t,
+      '^1.0.0-rc.1',
+      { latest: '2.0.0-rc.1', versions: { ...versions, ...extra } },
+      { args },
+    );
+  assert.equal(updateWith({ '1.9.0': 40 }), '^1.9.0');
+  assert.equal(updateWith({}), '^1.0.0-rc.1');
+});
+
 test('ignores the cap if the current version is already above it', (t) => {
   const versions = { '1.5.0': 90, '2.0.0': 60, '3.0.0': 30 };
   const args = ['--no-install', '--major', 'pkg=1'];

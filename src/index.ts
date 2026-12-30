@@ -132,8 +132,11 @@ const fetchLatestVersion = async (
     if (latest === current || (isOldEnough(latest) && !isCapped(latest)))
       return { ...dep, latest };
 
+    // A latest version above the cap says nothing about prereleases within it
     const allowPrerelease =
-      semver.prerelease(latest) && semver.prerelease(current);
+      !isCapped(latest) &&
+      semver.prerelease(latest) &&
+      semver.prerelease(current);
     const allowed = Object.keys(versions)
       .filter(
         (version) =>

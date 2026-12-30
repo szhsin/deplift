@@ -74,7 +74,7 @@ const fetchLatestVersion = async (dep, cutoff, majorCap = 1e400) => {
 			...dep,
 			latest
 		};
-		const allowPrerelease = semver.prerelease(latest) && semver.prerelease(current);
+		const allowPrerelease = !isCapped(latest) && semver.prerelease(latest) && semver.prerelease(current);
 		const allowed = Object.keys(versions).filter((version) => semver.valid(version) && (allowPrerelease || !semver.prerelease(version) || version === current) && !isCapped(version) && semver.lte(version, latest) && semver.gte(version, current)).sort(semver.rcompare);
 		const supported = allowed.filter((version) => !versions[version].deprecated);
 		const newestAllowed = (supported.length ? supported : allowed).find(isOldEnough);

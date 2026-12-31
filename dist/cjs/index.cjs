@@ -57,6 +57,12 @@ const loadConfig = async () => {
 	} catch {}
 	return {};
 };
+const getConfigMajorCaps = (major = []) => {
+	if (!Array.isArray(major) || major.some((entry) => !entry || typeof entry !== "object" || Array.isArray(entry))) throw new Error("Invalid major in deplift.config.json, expected an array of objects");
+	const entries = major.flatMap((entry) => Object.entries(entry));
+	for (const [pkg, version] of entries) if (!Number.isInteger(version) || version < 0) throw new Error(`Invalid major version for "${pkg}" in deplift.config.json, expected a whole number`);
+	return Object.fromEntries(entries);
+};
 const getAgeLimit = (minAge, packageDir) => {
 	const daysAgo = (days) => Date.now() - days * msPerDay;
 	const npm = (args, cwd = packageDir) => (0, node_child_process.execSync)(`npm ${args}`, {
@@ -164,9 +170,13 @@ const parseArgs = async () => {
 	return argv;
 };
 async function main() {
-	const { dryRun, install: runInstall, major: majorCaps, minAge, pkgPath } = await parseArgs();
+	const { dryRun, install: runInstall, major: cliMajorCaps, minAge, pkgPath } = await parseArgs();
 	if (dryRun) console.log("💡 Dry run enabled — no files will be changed or installed.");
 	const config = await loadConfig();
+	const majorCaps = {
+		...getConfigMajorCaps(config.major),
+		...cliMajorCaps
+	};
 	const ignorePatterns = Array.isArray(config.ignore) ? Array.from(/* @__PURE__ */ new Set([...defaultIgnore, ...config.ignore])) : defaultIgnore;
 	const searchPath = pkgPath && (pkgPath.endsWith("/") ? pkgPath : `${pkgPath}/`);
 	const packageFiles = await fast_glob.default.glob(`${searchPath ?? "**/"}package.json`, { ignore: ignorePatterns });

@@ -13,6 +13,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 interface Config {
   ignore?: string[];
+  major?: Record<string, number>[];
 }
 
 interface PackageJson {
@@ -68,6 +69,27 @@ const loadConfig = async () => {
     // no config file or cannot read, ignore silently
   }
   return {};
+};
+
+const getConfigMajorCaps = (major: Config['major'] = []) => {
+  if (
+    !Array.isArray(major) ||
+    major.some(
+      (entry) => !entry || typeof entry !== 'object' || Array.isArray(entry),
+    )
+  )
+    throw new Error(
+      'Invalid major in deplift.config.json, expected an array of objects',
+    );
+
+  const entries = major.flatMap((entry) => Object.entries(entry));
+  for (const [pkg, version] of entries) {
+    if (!Number.isInteger(version) || version < 0)
+      throw new Error(
+        `Invalid major version for "${pkg}" in deplift.config.json, expected a whole number`,
+      );
+  }
+  return Object.fromEntries(entries);
 };
 
 // Use the strictest of --min-age and npm's own settings for the package
@@ -248,7 +270,7 @@ async function main() {
   const {
     dryRun,
     install: runInstall,
-    major: majorCaps,
+    major: cliMajorCaps,
     minAge,
     pkgPath,
   } = await parseArgs();
@@ -257,6 +279,7 @@ async function main() {
     console.log('💡 Dry run enabled — no files will be changed or installed.');
 
   const config = await loadConfig();
+  const majorCaps = { ...getConfigMajorCaps(config.major), ...cliMajorCaps };
 
   const ignorePatterns = Array.isArray(config.ignore)
     ? Array.from(new Set([...defaultIgnore, ...config.ignore]))

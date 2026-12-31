@@ -108,6 +108,66 @@ test('--major caps the major version', (t) => {
   assert.equal(update(t, '^1.0.0', pkg), '^2.0.0');
 });
 
+test('reads major caps alongside ignore in deplift.config.json', (t) => {
+  const dependencies = { eslint: '^9.0.0' };
+  const { status, output, deps } = run(t, {
+    files: {
+      'deplift.config.json': { major: [{ eslint: 9 }], ignore: ['legacy/**'] },
+      'package.json': { dependencies },
+      'legacy/package.json': { dependencies },
+    },
+    packages: {
+      eslint: {
+        latest: '10.0.0',
+        versions: { '9.0.0': 90, '9.1.0': 30, '10.0.0': 10 },
+      },
+    },
+  });
+  assert.equal(status, 0, output);
+  assert.equal(deps().eslint, '^9.1.0');
+  assert.deepEqual(deps('legacy/package.json'), dependencies);
+});
+
+test('--major overrides only the named packages in deplift.config.json', (t) => {
+  const pkg = {
+    latest: '12.0.0',
+    versions: { '9.0.0': 90, '10.0.0': 60, '11.0.0': 30, '12.0.0': 10 },
+  };
+  const { status, output, deps } = run(t, {
+    files: {
+      'deplift.config.json': { major: [{ eslint: 9 }, { '@eslint/js': 10 }] },
+      'package.json': {
+        dependencies: { eslint: '^9.0.0', '@eslint/js': '^9.0.0' },
+      },
+    },
+    packages: { eslint: pkg, '@eslint/js': pkg },
+    args: ['--no-install', '--major', 'eslint=11'],
+  });
+  assert.equal(status, 0, output);
+  assert.deepEqual(deps(), { eslint: '^11.0.0', '@eslint/js': '^10.0.0' });
+});
+
+test('rejects invalid major caps in deplift.config.json before updating', (t) => {
+  for (const major of [
+    { pkg: 1 },
+    [null],
+    [{ pkg: -1 }],
+    [{ pkg: 1.5 }],
+    [{ pkg: '1' }],
+  ]) {
+    const { status, output, deps } = run(t, {
+      files: {
+        'deplift.config.json': { major },
+        'package.json': { dependencies: { pkg: '^1.0.0' } },
+      },
+      packages: { pkg: { latest: '2.0.0', versions: { '2.0.0': 30 } } },
+    });
+    assert.equal(status, 1, output);
+    assert.match(output, /Invalid major.*deplift\.config\.json/);
+    assert.equal(deps().pkg, '^1.0.0');
+  }
+});
+
 test('updates a capped package to the newest version within its cap', (t) => {
   const args = ['--no-install', '--major', 'pkg=1'];
   const versions = {

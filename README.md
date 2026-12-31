@@ -29,6 +29,8 @@ Options:
   -h, --help     Show help
 ```
 
+A package capped with `--major` still gets the newest version within its cap. For example, `--major typescript=6` updates TypeScript to the newest 6.x, even if 7 is available.
+
 If npm's own [`min-release-age`](https://docs.npmjs.com/cli/using-npm/config#min-release-age) or [`before`](https://docs.npmjs.com/cli/using-npm/config#before) setting is stricter than `--min-age`, it is used instead.
 
 Only simple versions are updated, such as `1.2.3`, `^1.2.3`, `~1.2.3` and `1.x`. Everything else is left alone, including ranges such as `>=1.0.0` or `^1.0.0 || ^2.0.0`, `file:`, `npm:`, `workspace:` and GitHub dependencies, tags and `*`.
